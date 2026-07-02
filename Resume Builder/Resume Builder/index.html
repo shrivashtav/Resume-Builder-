@@ -1,0 +1,1248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Scanline — Resume Keyword Matcher</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=Inter:wght@400;500;600;700&family=Manrope:wght@700;800&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<style>
+  :root {
+    --ink: #F7F6FB;       /* body background (light) */
+    --paper: #221F36;     /* primary text color (dark ink) */
+    --panel: #FFFFFF;     /* card / surface background */
+    --scan: #4F46E5;      /* brand accent (indigo) */
+    --scan-dim: #C7C6F5;  /* soft brand border tint */
+    --amber: #D97706;     /* missing / warning accent */
+    --line: #E6E4F2;      /* hairline borders */
+    --text-dim: #6E6A8A;  /* secondary text */
+    --success: #059669;   /* matched / positive */
+    --success-soft: rgba(5, 150, 105, 0.09);
+    --amber-soft: rgba(217, 119, 6, 0.10);
+    --brand-soft: rgba(79, 70, 229, 0.08);
+    --font-display: 'Manrope', sans-serif;
+    --font-mono: 'Space Mono', monospace;
+    --font-body: 'Inter', sans-serif;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--ink);
+    color: var(--paper);
+    font-family: var(--font-body);
+    min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Soft ambient color washes */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    background:
+      radial-gradient(560px circle at 12% 15%, rgba(79, 70, 229, 0.09), transparent 60%),
+      radial-gradient(480px circle at 88% 10%, rgba(5, 150, 105, 0.07), transparent 60%),
+      radial-gradient(520px circle at 50% 95%, rgba(217, 119, 6, 0.05), transparent 60%);
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  /* Faint dot grid, fades toward the bottom */
+  body::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    background-image: radial-gradient(rgba(79, 70, 229, 0.10) 1px, transparent 1px);
+    background-size: 24px 24px;
+    -webkit-mask-image: radial-gradient(ellipse 80% 55% at 50% 0%, black 0%, transparent 70%);
+    mask-image: radial-gradient(ellipse 80% 55% at 50% 0%, black 0%, transparent 70%);
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  /* Slow-drifting soft blob, replaces the old "radar sweep" */
+  .radar-sweep {
+    position: fixed;
+    top: -25vw;
+    left: 50%;
+    width: 110vw;
+    height: 110vw;
+    margin-left: -55vw;
+    background: radial-gradient(circle, rgba(79, 70, 229, 0.10) 0%, transparent 62%);
+    border-radius: 50%;
+    filter: blur(30px);
+    animation: drift 16s ease-in-out infinite;
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  @keyframes drift {
+    0%, 100% { transform: translate(0, 0) scale(1); }
+    50% { transform: translate(2.5%, 2%) scale(1.05); }
+  }
+
+  .glow-layer {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    background: radial-gradient(ellipse 60% 40% at 50% 25%, rgba(79, 70, 229, 0.06) 0%, transparent 65%);
+    transition: background 1.2s ease;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .radar-sweep { animation: none; }
+  }
+
+  .wrap {
+    max-width: 1080px;
+    margin: 0 auto;
+    padding: 56px 24px 100px;
+    position: relative;
+    z-index: 2;
+  }
+
+  header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 24px;
+    margin-bottom: 48px;
+    flex-wrap: wrap;
+    gap: 16px;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .brand-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--scan);
+    box-shadow: 0 0 12px rgba(79, 70, 229, 0.45);
+    animation: pulse 2.4s ease-in-out infinite;
+  }
+
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.45; }
+  }
+
+  h1 {
+    font-family: var(--font-display);
+    font-weight: 800;
+    font-size: 1.55rem;
+    letter-spacing: -0.01em;
+    color: var(--paper);
+  }
+
+  .tagline {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    color: var(--scan);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+  }
+
+  .eyebrow {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+  }
+
+  .intro {
+    font-size: 1.06rem;
+    line-height: 1.7;
+    color: var(--text-dim);
+    max-width: 640px;
+    margin-bottom: 48px;
+  }
+
+  .intro strong { color: var(--paper); font-weight: 700; }
+
+  .panes {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 20px;
+    margin-bottom: 28px;
+  }
+
+  @media (max-width: 760px) {
+    .panes { grid-template-columns: 1fr; }
+  }
+
+  .pane {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    box-shadow: 0 1px 2px rgba(34, 31, 54, 0.03), 0 10px 28px rgba(34, 31, 54, 0.04);
+  }
+
+  .pane-head {
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--line);
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    color: var(--scan);
+    display: flex;
+    justify-content: space-between;
+    background: linear-gradient(180deg, var(--brand-soft), transparent);
+  }
+
+  .pane-head span.count {
+    color: var(--text-dim);
+  }
+
+  textarea {
+    background: transparent;
+    border: none;
+    outline: none;
+    resize: vertical;
+    color: var(--paper);
+    font-family: var(--font-body);
+    font-size: 0.94rem;
+    line-height: 1.65;
+    padding: 18px;
+    min-height: 220px;
+    width: 100%;
+  }
+
+  textarea::placeholder { color: #B4B0CC; }
+
+  .pane.drag-over {
+    outline: 2px dashed var(--scan);
+    outline-offset: -2px;
+    background: var(--brand-soft);
+  }
+
+  .pane-foot {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 10px 14px;
+    border-top: 1px solid var(--line);
+    flex-wrap: wrap;
+  }
+
+  .file-btn, .text-btn {
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-dim);
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    padding: 6px 10px;
+    cursor: pointer;
+    transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+  }
+
+  .file-btn:hover, .text-btn:hover {
+    color: var(--scan);
+    border-color: var(--scan-dim);
+    background: var(--brand-soft);
+  }
+
+  .options {
+    display: flex;
+    justify-content: center;
+    margin-bottom: 32px;
+  }
+
+  .toggle {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    color: var(--text-dim);
+    cursor: pointer;
+  }
+
+  .toggle input {
+    accent-color: var(--scan);
+    width: 16px;
+    height: 16px;
+    cursor: pointer;
+  }
+
+  .actions {
+    display: flex;
+    justify-content: center;
+    gap: 12px;
+    margin: 8px 0 20px;
+    flex-wrap: wrap;
+  }
+
+  button.scan-btn {
+    font-family: var(--font-mono);
+    background: var(--scan);
+    color: #FFFFFF;
+    border: none;
+    padding: 16px 40px;
+    font-size: 0.85rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    border-radius: 10px;
+    cursor: pointer;
+    position: relative;
+    overflow: hidden;
+    box-shadow: 0 4px 16px rgba(79, 70, 229, 0.28);
+    transition: transform 0.15s ease, box-shadow 0.15s ease;
+  }
+
+  button.scan-btn:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 8px 24px rgba(79, 70, 229, 0.36);
+  }
+
+  button.scan-btn:active { transform: translateY(0); }
+
+  button.scan-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+    transform: none;
+    box-shadow: none;
+  }
+
+  .scan-status {
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    margin: 0 0 48px;
+  }
+
+  .scan-status.active {
+    display: flex;
+  }
+
+  .scan-status-label {
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    color: var(--scan);
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+  }
+
+  .scan-progress-track {
+    width: 260px;
+    height: 4px;
+    background: var(--line);
+    border-radius: 2px;
+    overflow: hidden;
+  }
+
+  .scan-progress-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--scan);
+    box-shadow: 0 0 8px rgba(79, 70, 229, 0.5);
+    transition: width 0.3s ease;
+  }
+
+  /* Results */
+  #results { display: none; }
+  #results.visible { display: block; animation: fadeUp 0.4s ease; }
+
+  @keyframes fadeUp {
+    from { opacity: 0; transform: translateY(10px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  .results-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 16px;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .score-block {
+    display: grid;
+    grid-template-columns: 200px 1fr;
+    gap: 40px;
+    align-items: center;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 32px;
+    margin-bottom: 28px;
+    box-shadow: 0 1px 2px rgba(34, 31, 54, 0.03), 0 10px 28px rgba(34, 31, 54, 0.04);
+  }
+
+  @media (max-width: 640px) {
+    .score-block { grid-template-columns: 1fr; text-align: center; }
+  }
+
+  .gauge {
+    position: relative;
+    width: 160px;
+    height: 160px;
+    margin: 0 auto;
+  }
+
+  .gauge svg { transform: rotate(-90deg); }
+
+  .gauge-track { fill: none; stroke: var(--line); stroke-width: 10; }
+  .gauge-fill {
+    fill: none;
+    stroke: var(--scan);
+    stroke-width: 10;
+    stroke-linecap: round;
+    transition: stroke-dashoffset 1s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+
+  .gauge-label {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .gauge-number {
+    font-family: var(--font-display);
+    font-weight: 800;
+    font-size: 2.2rem;
+    color: var(--paper);
+  }
+
+  .gauge-percent {
+    font-family: var(--font-mono);
+    font-size: 0.85rem;
+    color: var(--scan);
+  }
+
+  .verdict-title {
+    font-family: var(--font-display);
+    font-weight: 800;
+    font-size: 1.35rem;
+    color: var(--paper);
+    margin-bottom: 8px;
+  }
+
+  .verdict-body {
+    color: var(--text-dim);
+    line-height: 1.6;
+    font-size: 0.96rem;
+  }
+
+  .keyword-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 20px;
+  }
+
+  @media (max-width: 760px) {
+    .keyword-grid { grid-template-columns: 1fr; }
+  }
+
+  .kw-panel {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 22px;
+    box-shadow: 0 1px 2px rgba(34, 31, 54, 0.03), 0 10px 28px rgba(34, 31, 54, 0.04);
+  }
+
+  .kw-panel-title {
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    margin-bottom: 16px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .kw-panel.matched .kw-panel-title { color: var(--success); }
+  .kw-panel.missing .kw-panel-title { color: var(--amber); }
+
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .chip {
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    padding: 6px 13px;
+    border-radius: 999px;
+    border: 1px solid;
+  }
+
+  .matched .chip {
+    color: var(--success);
+    border-color: rgba(5, 150, 105, 0.3);
+    background: var(--success-soft);
+  }
+
+  .missing .chip {
+    color: var(--amber);
+    border-color: rgba(217, 119, 6, 0.3);
+    background: var(--amber-soft);
+  }
+
+  .empty-note {
+    color: var(--text-dim);
+    font-size: 0.85rem;
+    font-style: italic;
+  }
+
+  /* Improvement flow */
+  .improve-prompt {
+    display: none;
+    justify-content: space-between;
+    align-items: center;
+    gap: 20px;
+    background: var(--panel);
+    border: 1px solid var(--scan-dim);
+    border-radius: 14px;
+    padding: 22px 26px;
+    margin-top: 24px;
+    flex-wrap: wrap;
+    box-shadow: 0 1px 2px rgba(34, 31, 54, 0.03), 0 10px 28px rgba(34, 31, 54, 0.04);
+  }
+
+  .improve-prompt.visible {
+    display: flex;
+  }
+
+  .improve-prompt.resolved {
+    border-color: var(--line);
+    opacity: 0.65;
+  }
+
+  .improve-prompt-text {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .improve-prompt-text strong {
+    font-size: 0.98rem;
+    color: var(--paper);
+  }
+
+  .improve-sub {
+    font-size: 0.82rem;
+    color: var(--text-dim);
+  }
+
+  .improve-prompt-actions {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    flex-shrink: 0;
+  }
+
+  .scan-btn.small {
+    padding: 10px 20px;
+    font-size: 0.75rem;
+  }
+
+  .improve-panel {
+    display: none;
+    margin-top: 24px;
+  }
+
+  .improve-panel.visible {
+    display: block;
+    animation: fadeUp 0.4s ease;
+  }
+
+  .improve-head {
+    margin-bottom: 16px;
+  }
+
+  .suggestion-block {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-bottom: 24px;
+  }
+
+  .suggestion-item {
+    background: var(--brand-soft);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--scan);
+    border-radius: 8px;
+    padding: 14px 18px;
+    font-size: 0.9rem;
+    line-height: 1.5;
+  }
+
+  .suggestion-item .kw {
+    font-family: var(--font-mono);
+    color: var(--scan);
+    font-weight: 700;
+  }
+
+  .suggestion-item .line {
+    color: var(--text-dim);
+    margin-top: 4px;
+  }
+
+  .draft-block {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    overflow: hidden;
+    box-shadow: 0 1px 2px rgba(34, 31, 54, 0.03), 0 10px 28px rgba(34, 31, 54, 0.04);
+  }
+
+  .draft-block textarea {
+    min-height: 280px;
+  }
+
+  footer {
+    margin-top: 60px;
+    padding-top: 24px;
+    border-top: 1px solid var(--line);
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    color: var(--text-dim);
+    text-align: center;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { animation: none !important; transition: none !important; }
+  }
+</style>
+</head>
+<body>
+<div class="radar-sweep"></div>
+<div class="glow-layer" id="glowLayer"></div>
+<div class="wrap">
+
+  <header>
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <div>
+        <h1>SCANLINE</h1>
+        <div class="tagline">resume ↔ job keyword scanner</div>
+      </div>
+    </div>
+    <div class="eyebrow">local · private · no data leaves your browser</div>
+  </header>
+
+  <p class="intro">
+    ATS software scans your resume for keyword overlap with the job posting before a human ever
+    sees it. <strong>Paste both texts below</strong> and Scanline will show you exactly what
+    matches, what's missing, and how likely you are to clear the first filter.
+  </p>
+
+  <div class="panes">
+    <div class="pane" id="resumePane">
+      <div class="pane-head">
+        <span>01 — Your Resume</span>
+        <span class="count" id="resumeCount">0 words</span>
+      </div>
+      <textarea id="resumeInput" placeholder="Paste your resume text here, or drag a .txt file in..."></textarea>
+      <div class="pane-foot">
+        <label class="file-btn">
+          Upload .txt / .pdf
+          <input type="file" accept=".txt,.pdf" id="resumeFile" hidden>
+        </label>
+        <button class="text-btn" onclick="loadExample('resume')">Load example</button>
+        <button class="text-btn" onclick="clearPane('resume')">Clear</button>
+      </div>
+    </div>
+    <div class="pane" id="jobPane">
+      <div class="pane-head">
+        <span>02 — Job Description</span>
+        <span class="count" id="jobCount">0 words</span>
+      </div>
+      <textarea id="jobInput" placeholder="Paste the job description here, or drag a .txt file in..."></textarea>
+      <div class="pane-foot">
+        <label class="file-btn">
+          Upload .txt / .pdf
+          <input type="file" accept=".txt,.pdf" id="jobFile" hidden>
+        </label>
+        <button class="text-btn" onclick="loadExample('job')">Load example</button>
+        <button class="text-btn" onclick="clearPane('job')">Clear</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="options">
+    <label class="toggle">
+      <input type="checkbox" id="phraseToggle" checked>
+      <span>Match multi-word phrases (e.g. "project management")</span>
+    </label>
+  </div>
+
+  <div class="actions">
+    <button class="scan-btn" id="scanBtn" onclick="runScan()">Run Scan →</button>
+  </div>
+
+  <div class="scan-status" id="scanStatus">
+    <div class="scan-status-label" id="scanStatusLabel">Parsing resume...</div>
+    <div class="scan-progress-track">
+      <div class="scan-progress-fill" id="scanProgressFill"></div>
+    </div>
+  </div>
+
+  <div id="results">
+    <div class="results-head">
+      <span class="eyebrow">03 — Scan Report</span>
+      <button class="text-btn" onclick="downloadReport()">↓ Download report (.txt)</button>
+    </div>
+    <div class="score-block">
+      <div class="gauge">
+        <svg width="160" height="160" viewBox="0 0 160 160">
+          <circle class="gauge-track" cx="80" cy="80" r="70"></circle>
+          <circle class="gauge-fill" id="gaugeFill" cx="80" cy="80" r="70"
+                   stroke-dasharray="440" stroke-dashoffset="440"></circle>
+        </svg>
+        <div class="gauge-label">
+          <div class="gauge-number" id="scoreNumber">0</div>
+          <div class="gauge-percent">MATCH %</div>
+        </div>
+      </div>
+      <div>
+        <div class="verdict-title" id="verdictTitle">—</div>
+        <div class="verdict-body" id="verdictBody">Run a scan to see your results.</div>
+      </div>
+    </div>
+
+    <div class="keyword-grid">
+      <div class="kw-panel matched">
+        <div class="kw-panel-title">✓ Matched Keywords</div>
+        <div class="chips" id="matchedChips"></div>
+      </div>
+      <div class="kw-panel missing">
+        <div class="kw-panel-title">△ Missing Keywords</div>
+        <div class="chips" id="missingChips"></div>
+      </div>
+    </div>
+
+    <div class="improve-prompt" id="improvePrompt">
+      <div class="improve-prompt-text">
+        <strong id="improveQuestion">Want suggestions to close the gap and improve your resume?</strong>
+        <span class="improve-sub">We'll draft additions based on your missing keywords nothing is changed automatically.</span>
+      </div>
+      <div class="improve-prompt-actions">
+        <button class="scan-btn small" onclick="acceptSuggestions()">Yes, help me improve it</button>
+        <button class="text-btn" onclick="declineSuggestions()">No thanks</button>
+      </div>
+    </div>
+
+    <div class="improve-panel" id="improvePanel">
+      <div class="improve-head">
+        <span class="eyebrow">04 — Suggested Improvements</span>
+      </div>
+
+      <div class="suggestion-block" id="suggestionList"></div>
+
+      <div class="draft-block">
+        <div class="pane-head">
+          <span>Editable Draft — Improved Resume</span>
+          <span class="count" id="draftCount">0 words</span>
+        </div>
+        <textarea id="draftOutput" spellcheck="false"></textarea>
+        <div class="pane-foot">
+          <button class="text-btn" onclick="copyDraft()">Copy draft</button>
+          <button class="text-btn" onclick="downloadDraft()">↓ Download draft (.txt)</button>
+          <button class="text-btn" onclick="resetDraft()">Reset to original</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <footer>
+    Built with HTML · CSS · JavaScript — no backend, no tracking, runs entirely client-side
+  </footer>
+
+</div>
+
+<script>
+  const STOPWORDS = new Set(`a about above after again against all am an and any are arent as at be because been before being below between both but by cant cannot could couldnt did didnt do does doesnt doing dont down during each few for from further had hadnt has hasnt have havent having he hed hell hes her here heres hers herself him himself his how hows i id ill im ive if in into is isnt it its itself lets me more most mustnt my myself no nor not of off on once only or other ought our ours ourselves out over own same shant she shed shell shes should shouldnt so some such than that thats the their theirs them themselves then there theres these they theyd theyll theyre theyve this those through to too under until up very was wasnt we wed well were weve were werent what whats when whens where wheres which while who whos whom why whys with wont would wouldnt you youd youll youre youve your yours yourself yourselves using use used via etc within across per year years experience strong excellent good ability skills work team role job company including`.split(' '));
+
+  const GENERIC_NOISE = new Set(['responsibilities','requirements','qualifications','preferred',
+    'required','must','plus','including','please','candidate','candidates','applicant','applicants',
+    'position','opportunity','looking','seeking','ideal','join','growing','environment','ensure',
+    'help','needs','related','role','ability','abilities','knowledge','understanding','demonstrated',
+    'proven','track','record','etc','various','new','across','within','ongoing','overall']);
+
+  const EXAMPLE_RESUME = `Intermediate web developer skilled in JavaScript, React, HTML, CSS, and Python.
+Built REST APIs using Node.js and Express. Familiar with Git, Docker, and Agile workflows.
+Experience with MySQL databases and deploying apps on Vercel. Collaborated with cross-functional teams
+to ship features on a two-week sprint cycle. Comfortable writing unit tests and debugging production issues.`;
+
+  const EXAMPLE_JOB = `We are looking for a Web Developer with strong experience in JavaScript, React, and TypeScript.
+Must have knowledge of REST APIs, Node.js, Express, and MongoDB. Experience with project management,
+Docker, Kubernetes, AWS, and CI/CD pipelines is a big plus. Familiarity with Git and Agile methodology
+required. Strong problem solving and communication skills expected. Experience with unit testing preferred.`;
+
+  function tokenize(text) {
+    const words = (text.toLowerCase().match(/[a-z][a-z0-9+#.\-]{1,}/g) || []);
+    return words
+      .map(w => w.replace(/^[.\-]+|[.\-]+$/g, ''))
+      .filter(w => w.length >= 3 && !STOPWORDS.has(w.replace(/'/g,'')) && !GENERIC_NOISE.has(w));
+  }
+
+  // Build bigrams from *consecutive* meaningful words (keeps phrases like
+  // "machine learning" or "project management" intact instead of just
+  // scoring each half separately).
+  function tokenizeWithPositions(text) {
+    const raw = text.toLowerCase().match(/[a-z][a-z0-9+#.\-]{1,}/g) || [];
+    return raw.map(w => w.replace(/^[.\-]+|[.\-]+$/g, ''));
+  }
+
+  function bigrams(text) {
+    const words = tokenizeWithPositions(text);
+    const grams = [];
+    for (let i = 0; i < words.length - 1; i++) {
+      const a = words[i], b = words[i + 1];
+      const aOk = a.length >= 3 && !STOPWORDS.has(a) && !GENERIC_NOISE.has(a);
+      const bOk = b.length >= 3 && !STOPWORDS.has(b) && !GENERIC_NOISE.has(b);
+      if (aOk && bOk) grams.push(`${a} ${b}`);
+    }
+    return grams;
+  }
+
+  function topKeywords(text, n = 20, includePhrases = true) {
+    const counts = {};
+    tokenize(text).forEach(w => counts[w] = (counts[w] || 0) + 1);
+
+    if (includePhrases) {
+      const phraseCounts = {};
+      bigrams(text).forEach(p => phraseCounts[p] = (phraseCounts[p] || 0) + 1);
+      Object.entries(phraseCounts).forEach(([phrase, freq]) => {
+        counts[phrase] = freq;
+      });
+    }
+
+    return Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, n);
+  }
+
+  function wordCount(text) {
+    return (text.trim().match(/\S+/g) || []).length;
+  }
+
+  function setupPane(inputId, countId, fileId, paneId) {
+    const textarea = document.getElementById(inputId);
+    const fileInput = document.getElementById(fileId);
+    const pane = document.getElementById(paneId);
+
+    textarea.addEventListener('input', e => {
+      document.getElementById(countId).textContent = wordCount(e.target.value) + ' words';
+    });
+
+    fileInput.addEventListener('change', e => {
+      const file = e.target.files[0];
+      if (file) readFileInto(file, textarea, countId);
+    });
+
+    ['dragover', 'dragenter'].forEach(evt =>
+      pane.addEventListener(evt, e => {
+        e.preventDefault();
+        pane.classList.add('drag-over');
+      })
+    );
+    ['dragleave', 'drop'].forEach(evt =>
+      pane.addEventListener(evt, e => {
+        e.preventDefault();
+        pane.classList.remove('drag-over');
+      })
+    );
+    pane.addEventListener('drop', e => {
+      const file = e.dataTransfer.files[0];
+      if (file) readFileInto(file, textarea, countId);
+    });
+  }
+
+  if (window.pdfjsLib) {
+    pdfjsLib.GlobalWorkerOptions.workerSrc =
+      'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  }
+
+  async function extractPdfText(file) {
+    const buffer = await file.arrayBuffer();
+    const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
+    let text = '';
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      const content = await page.getTextContent();
+      text += content.items.map(item => item.str).join(' ') + '\n';
+    }
+    return text.trim();
+  }
+
+  async function readFileInto(file, textarea, countId) {
+    const name = file.name.toLowerCase();
+
+    if (name.endsWith('.pdf')) {
+      if (!window.pdfjsLib) {
+        alert('PDF support failed to load (offline or blocked). Try a .txt file instead.');
+        return;
+      }
+      const originalPlaceholder = textarea.placeholder;
+      textarea.placeholder = 'Extracting text from PDF...';
+      textarea.value = '';
+      try {
+        const text = await extractPdfText(file);
+        if (!text) {
+          alert('No extractable text found — this PDF may be a scanned image. Try a .txt file instead.');
+        }
+        textarea.value = text;
+        document.getElementById(countId).textContent = wordCount(text) + ' words';
+      } catch (err) {
+        alert('Could not read this PDF. Try exporting it as .txt instead.');
+      } finally {
+        textarea.placeholder = originalPlaceholder;
+      }
+      return;
+    }
+
+    if (!name.endsWith('.txt')) {
+      alert('Please use a .txt or .pdf file.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = e => {
+      textarea.value = e.target.result;
+      document.getElementById(countId).textContent = wordCount(textarea.value) + ' words';
+    };
+    reader.readAsText(file);
+  }
+
+  setupPane('resumeInput', 'resumeCount', 'resumeFile', 'resumePane');
+  setupPane('jobInput', 'jobCount', 'jobFile', 'jobPane');
+
+  document.getElementById('draftOutput').addEventListener('input', e => {
+    document.getElementById('draftCount').textContent = wordCount(e.target.value) + ' words';
+  });
+
+  function loadExample(which) {
+    if (which === 'resume') {
+      document.getElementById('resumeInput').value = EXAMPLE_RESUME;
+      document.getElementById('resumeCount').textContent = wordCount(EXAMPLE_RESUME) + ' words';
+    } else {
+      document.getElementById('jobInput').value = EXAMPLE_JOB;
+      document.getElementById('jobCount').textContent = wordCount(EXAMPLE_JOB) + ' words';
+    }
+  }
+
+  function clearPane(which) {
+    const id = which === 'resume' ? 'resumeInput' : 'jobInput';
+    const countId = which === 'resume' ? 'resumeCount' : 'jobCount';
+    document.getElementById(id).value = '';
+    document.getElementById(countId).textContent = '0 words';
+  }
+
+  let lastReport = null;
+  let originalResumeText = '';
+  let suggestionsGenerated = null;
+
+  const SCAN_MESSAGES = [
+    'Parsing resume...',
+    'Extracting job keywords...',
+    'Cross-referencing matches...',
+    'Calculating score...'
+  ];
+
+  function runScan() {
+    const resumeText = document.getElementById('resumeInput').value;
+    const jobText = document.getElementById('jobInput').value;
+
+    if (!resumeText.trim() || !jobText.trim()) {
+      alert('Paste both your resume and the job description before scanning.');
+      return;
+    }
+
+    const btn = document.getElementById('scanBtn');
+    const status = document.getElementById('scanStatus');
+    const label = document.getElementById('scanStatusLabel');
+    const fill = document.getElementById('scanProgressFill');
+
+    btn.disabled = true;
+    btn.textContent = 'Scanning...';
+    status.classList.add('active');
+    fill.style.width = '0%';
+
+    let msgIndex = 0;
+    label.textContent = SCAN_MESSAGES[0];
+    const msgInterval = setInterval(() => {
+      msgIndex = (msgIndex + 1) % SCAN_MESSAGES.length;
+      label.textContent = SCAN_MESSAGES[msgIndex];
+    }, 300);
+
+    requestAnimationFrame(() => {
+      fill.style.width = '100%';
+    });
+
+    setTimeout(() => {
+      clearInterval(msgInterval);
+      status.classList.remove('active');
+      btn.disabled = false;
+      btn.textContent = 'Run Scan →';
+      performScan(resumeText, jobText);
+    }, 1200);
+  }
+
+  function performScan(resumeText, jobText) {
+    const includePhrases = document.getElementById('phraseToggle').checked;
+    originalResumeText = resumeText;
+    suggestionsGenerated = null;
+
+    // Reset improvement UI for a fresh scan
+    const prompt = document.getElementById('improvePrompt');
+    prompt.classList.remove('resolved');
+    prompt.classList.add('visible');
+    document.getElementById('improveQuestion').textContent =
+      'Want suggestions to close the gap and improve your resume?';
+    document.getElementById('improvePanel').classList.remove('visible');
+
+    const resumeWords = new Set(tokenize(resumeText));
+    const resumePhrases = new Set(bigrams(resumeText));
+    const jobKeywords = topKeywords(jobText, 20, includePhrases);
+
+    const inResume = (term) => term.includes(' ') ? resumePhrases.has(term) : resumeWords.has(term);
+
+    const matched = jobKeywords.filter(([w]) => inResume(w));
+    const missing = jobKeywords.filter(([w]) => !inResume(w));
+    const score = jobKeywords.length ? Math.round((matched.length / jobKeywords.length) * 1000) / 10 : 0;
+
+    lastReport = { score, matched, missing, total: jobKeywords.length };
+
+    if (!missing.length) {
+      document.getElementById('improvePrompt').classList.remove('visible');
+    }
+
+    // Reveal results
+    const results = document.getElementById('results');
+    results.classList.add('visible');
+
+    // Animate gauge
+    const circumference = 440;
+    const offset = circumference - (score / 100) * circumference;
+    const fill = document.getElementById('gaugeFill');
+    const tierColor = score >= 70 ? '#059669' : score >= 40 ? '#D97706' : '#DC2626';
+    fill.style.stroke = tierColor;
+    requestAnimationFrame(() => {
+      fill.style.strokeDashoffset = offset;
+    });
+
+    // Update ambient glow to reflect the score tier
+    const glow = document.getElementById('glowLayer');
+    const glowRgba = score >= 70 ? 'rgba(5,150,105,0.10)' : score >= 40 ? 'rgba(217,119,6,0.10)' : 'rgba(220,38,38,0.10)';
+    glow.style.background = `radial-gradient(ellipse 60% 40% at 50% 30%, ${glowRgba} 0%, transparent 65%)`;
+
+    // Animate number count-up
+    let current = 0;
+    const target = score;
+    const step = Math.max(target / 30, 0.5);
+    clearInterval(window._scanInterval);
+    window._scanInterval = setInterval(() => {
+      current += step;
+      if (current >= target) {
+        current = target;
+        clearInterval(window._scanInterval);
+      }
+      document.getElementById('scoreNumber').textContent = Math.round(current);
+    }, 16);
+
+    // Verdict
+    const title = document.getElementById('verdictTitle');
+    const body = document.getElementById('verdictBody');
+    if (score >= 70) {
+      title.textContent = 'Strong Match';
+      body.textContent = `Your resume aligns well with this posting — ${matched.length} of ${jobKeywords.length} key terms found.`;
+    } else if (score >= 40) {
+      title.textContent = 'Moderate Match';
+      body.textContent = `Decent overlap, but ${missing.length} important terms are missing. Weave a few into your resume.`;
+    } else {
+      title.textContent = 'Weak Match';
+      body.textContent = `Only ${matched.length} of ${jobKeywords.length} key terms found. Consider tailoring your resume more closely to this role.`;
+    }
+
+    // Chips
+    const matchedEl = document.getElementById('matchedChips');
+    const missingEl = document.getElementById('missingChips');
+    matchedEl.innerHTML = matched.length
+      ? matched.map(([w,f]) => `<span class="chip">${w} ×${f}</span>`).join('')
+      : '<span class="empty-note">No overlapping keywords found.</span>';
+    missingEl.innerHTML = missing.length
+      ? missing.map(([w,f]) => `<span class="chip">${w} ×${f}</span>`).join('')
+      : '<span class="empty-note">Great coverage — nothing missing.</span>';
+
+    results.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  // --- Improvement suggestions -------------------------------------------
+
+  const ACTION_VERBS = [
+    'Leveraged', 'Utilized', 'Applied', 'Implemented', 'Coordinated',
+    'Drove adoption of', 'Gained hands-on experience with', 'Collaborated using',
+    'Strengthened workflows with', 'Delivered results using'
+  ];
+
+  const OUTCOMES = [
+    'to improve efficiency and reduce turnaround time',
+    'to streamline day-to-day processes',
+    'to support key project deliverables',
+    'to enhance overall output quality',
+    'to help the team hit deadlines more consistently',
+    'to reduce manual effort and errors',
+    'to improve collaboration across the team'
+  ];
+
+  function pick(arr, seed) {
+    return arr[seed % arr.length];
+  }
+
+  const KNOWN_ACRONYMS = new Set(['aws','api','apis','sql','css','html','xml','json','php','ui','ux',
+    'ml','ai','ci','cd','gcp','seo','qa','hr','roi','kpi','saas','paas','iaas','crm','erp','iot',
+    'nlp','ide','vpn','sso','tdd','rest','http','https','uri','url','oop','cli','sdk']);
+
+  const KNOWN_BRANDS = {
+    'typescript': 'TypeScript', 'javascript': 'JavaScript', 'graphql': 'GraphQL',
+    'mysql': 'MySQL', 'postgresql': 'PostgreSQL', 'mongodb': 'MongoDB',
+    'nodejs': 'Node.js', 'node.js': 'Node.js', 'ios': 'iOS', 'macos': 'macOS',
+    'github': 'GitHub', 'gitlab': 'GitLab', 'devops': 'DevOps', 'webrtc': 'WebRTC',
+    'kubernetes': 'Kubernetes', 'docker': 'Docker', 'redux': 'Redux', 'webpack': 'Webpack'
+  };
+
+  function titleCase(phrase) {
+    return phrase.split(' ').map(w => {
+      if (KNOWN_BRANDS[w]) return KNOWN_BRANDS[w];
+      if (KNOWN_ACRONYMS.has(w)) return w.toUpperCase();
+      return w.charAt(0).toUpperCase() + w.slice(1);
+    }).join(' ');
+  }
+
+  function generateSuggestions(missing) {
+    return missing.map(([keyword], i) => {
+      const verb = pick(ACTION_VERBS, i);
+      const outcome = pick(OUTCOMES, i + 3);
+      const display = titleCase(keyword);
+      return {
+        keyword: display,
+        line: `${verb} ${display} ${outcome}.`
+      };
+    });
+  }
+
+  function acceptSuggestions() {
+    if (!lastReport || !lastReport.missing.length) return;
+
+    suggestionsGenerated = generateSuggestions(lastReport.missing);
+
+    const prompt = document.getElementById('improvePrompt');
+    prompt.classList.add('resolved');
+    document.getElementById('improveQuestion').textContent = 'Suggestions generated below ↓';
+
+    const listEl = document.getElementById('suggestionList');
+    listEl.innerHTML = suggestionsGenerated.map(s => `
+      <div class="suggestion-item">
+        <span class="kw">+ ${s.keyword}</span>
+        <div class="line">Suggested bullet: "${s.line}"</div>
+      </div>
+    `).join('');
+
+    const skillsLine = `\n\nAdditional Skills & Keywords: ${lastReport.missing.map(([w]) => titleCase(w)).join(', ')}`;
+    const bulletsBlock = `\n\nSuggested additions to weave into relevant experience bullets:\n${suggestionsGenerated.map(s => '- ' + s.line).join('\n')}`;
+    const draft = originalResumeText.trimEnd() + skillsLine + bulletsBlock;
+
+    const draftArea = document.getElementById('draftOutput');
+    draftArea.value = draft;
+    document.getElementById('draftCount').textContent = wordCount(draft) + ' words';
+
+    document.getElementById('improvePanel').classList.add('visible');
+    document.getElementById('improvePanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function declineSuggestions() {
+    const prompt = document.getElementById('improvePrompt');
+    prompt.classList.add('resolved');
+    document.getElementById('improveQuestion').textContent = 'No problem you can still download the scan report above.';
+  }
+
+  function copyDraft() {
+    const draftArea = document.getElementById('draftOutput');
+    draftArea.select();
+    navigator.clipboard.writeText(draftArea.value).then(() => {
+      alert('Draft copied to clipboard.');
+    }).catch(() => {
+      document.execCommand('copy');
+    });
+  }
+
+  function downloadDraft() {
+    const draftArea = document.getElementById('draftOutput');
+    if (!draftArea.value.trim()) return;
+    const blob = new Blob([draftArea.value], { type: 'text/plain' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'improved-resume-draft.txt';
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function resetDraft() {
+    const draftArea = document.getElementById('draftOutput');
+    draftArea.value = originalResumeText;
+    document.getElementById('draftCount').textContent = wordCount(originalResumeText) + ' words';
+  }
+
+  function downloadReport() {
+    if (!lastReport) return;
+    const { score, matched, missing, total } = lastReport;
+    const lines = [
+      'SCANLINE — RESUME KEYWORD MATCH REPORT',
+      '========================================',
+      '',
+      `Match Score: ${score}% (${matched.length}/${total} keywords found)`,
+      '',
+      'MATCHED KEYWORDS:',
+      ...(matched.length ? matched.map(([w, f]) => `  - ${w} (${f}x in job post)`) : ['  (none)']),
+      '',
+      'MISSING KEYWORDS:',
+      ...(missing.length ? missing.map(([w, f]) => `  - ${w} (${f}x in job post)`) : ['  (none — great coverage!)']),
+    ];
+
+    if (suggestionsGenerated && suggestionsGenerated.length) {
+      lines.push(
+        '',
+        'SUGGESTED IMPROVEMENTS:',
+        ...suggestionsGenerated.map(s => `  + ${s.keyword}: "${s.line}"`)
+      );
+    }
+
+    lines.push('', `Generated ${new Date().toLocaleString()}`);
+
+    const blob = new Blob([lines.join('\n')], { type: 'text/plain' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'scanline-report.txt';
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+</script>
+</body>
+</html>
